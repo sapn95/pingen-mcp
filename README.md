@@ -173,7 +173,7 @@ accident:
 flowchart TD
     PDF["your PDF"] --> SEND["pingen_send_letter"]
     SEND -->|"default"| DRAFT["draft — nothing is mailed,<br/>review it in the dashboard"]
-    SEND -->|"auto_send: true<br/>(needs delivery_product)"| ST
+    SEND -->|"auto_send: true<br/>(needs confirm: true<br/>and delivery_product)"| ST
     DRAFT --> ST{"what Pingen says<br/>about the letter"}
 
     ST -->|"valid — a draft it will take"| SUB["pingen_submit_letter<br/>confirm: true"]
@@ -200,10 +200,14 @@ flowchart TD
 ```
 
 The only shortcut is passing `auto_send: true` to `pingen_send_letter`, which
-mails immediately without a review step — use deliberately. It also requires
-`delivery_product`: the product is optional on a draft only because
-`pingen_submit_letter` asks for one later, and `auto_send: true` is the single
-route that never reaches that call.
+mails immediately without a review step. It is the same act as
+`pingen_submit_letter`, at the same cost and equally without undo, so it needs
+the same `confirm: true` and is refused without it before anything is uploaded.
+It also requires `delivery_product`: the product is optional on a draft only
+because `pingen_submit_letter` asks for one later, and `auto_send: true` is the
+single route that never reaches that call. For the same reason the print options
+go with it: `print_mode` and `print_spectrum`, with the defaults
+`pingen_submit_letter` uses.
 
 A draft must reach status **`valid`** before it can be submitted. If Pingen
 still needs something (e.g. the address couldn't be read), the draft is
@@ -255,7 +259,7 @@ letter that never existed.
 | --- | --- | --- |
 | `pingen_status` | — | Verifies credentials; returns your organisations (`id`, `name`, `plan`, `status`) and the active org id. That list paginates too: if it is only a page, the result says `truncated: true`, and a configured `PINGEN_ORG_UUID` that is simply not on that page is no longer announced as belonging to no reachable organisation. |
 | `pingen_list_letters` | `limit` (number, 1–100, default 20) | Lists recent letters, newest first: `id`, `status`, `delivery_product`, `recipient`, `tracking`, `pages`, `submitted`, `price`. One page only: if Pingen has more, the result also carries `truncated: true` — so *"nothing went to that address"* is never concluded from a list that was never read to the end. |
-| `pingen_send_letter` | `file_path` (required, absolute PDF path); `delivery_product` (optional for a draft, **required with `auto_send: true`**); `address_position` (`left`\|`right`, default `left`); `auto_send` (bool, default `false`) | Uploads the PDF and creates a letter. **DRAFT by default — nothing is mailed.** Returns the created letter row plus a note. Set `auto_send: true` to mail immediately; without a `delivery_product` that call is refused before anything is uploaded, because nothing asks for a product later and the letter would be franked however Pingen falls back. The note is decided by the status Pingen answered with and not by the flag that was sent, so a letter Pingen has already taken for printing is never reported as one still sitting there — and a status this server does not recognise, or an answer carrying none, is reported as unknown in both directions — neither as a send nor as "not a draft", because guessing the second shuts the two-step flow down just as confidently as guessing the first opens it. A resting status is not one answer either: `action_required` and `invalid` are Pingen refusing the PDF, so those are reported as a draft it will not take rather than as one waiting to be submitted — on both halves of the note, `auto_send: true` included, where "NICHT versandt" alone left the refusal unsaid and a second attempt looking sensible. The reason is named where it lives: `pingen_letter_events`. And when the `auto_send: true` call gets no answer at all — a timeout, a dead connection, or a `502`/`503`/`504` from a gateway that could not get one back either — the error says so rather than reading as a call that never arrived: the letter may already have been created and taken for printing, so it names `pingen_list_letters` for the check and warns against uploading the same PDF again. |
+| `pingen_send_letter` | `file_path` (required, absolute PDF path); `delivery_product` (optional for a draft, **required with `auto_send: true`**); `address_position` (`left`\|`right`, default `left`); `auto_send` (bool, default `false`); **`confirm: true` (required with `auto_send: true`)**; `print_mode` and `print_spectrum` (with `auto_send: true` only, defaults `simplex` and `color`) | Uploads the PDF and creates a letter. **DRAFT by default — nothing is mailed.** Returns the created letter row plus a note. Set `auto_send: true` to mail immediately, **at your cost and with no undo**: that call needs `confirm: true`, like `pingen_submit_letter`, and is refused without it before anything is uploaded. Without a `delivery_product` it is refused the same way, because nothing asks for a product later and the letter would be franked however Pingen falls back. The print options are sent with it for the same reason; a draft carries none, because `pingen_submit_letter` sets them. The note is decided by the status Pingen answered with and not by the flag that was sent, so a letter Pingen has already taken for printing is never reported as one still sitting there — and a status this server does not recognise, or an answer carrying none, is reported as unknown in both directions — neither as a send nor as "not a draft", because guessing the second shuts the two-step flow down just as confidently as guessing the first opens it. A resting status is not one answer either: `action_required` and `invalid` are Pingen refusing the PDF, so those are reported as a draft it will not take rather than as one waiting to be submitted — on both halves of the note, `auto_send: true` included, where "NICHT versandt" alone left the refusal unsaid and a second attempt looking sensible. The reason is named where it lives: `pingen_letter_events`. And when the `auto_send: true` call gets no answer at all — a timeout, a dead connection, or a `502`/`503`/`504` from a gateway that could not get one back either — the error says so rather than reading as a call that never arrived: the letter may already have been created and taken for printing, so it names `pingen_list_letters` for the check and warns against uploading the same PDF again. |
 | `pingen_submit_letter` | `letter_id` (required); `delivery_product` (required); **`confirm: true` (required)**; `print_mode` (`simplex`\|`duplex`, default `simplex`); `print_spectrum` (`color`\|`grayscale`, default `color`) | **Physically mails an existing draft, at your cost, with no undo.** Requires the letter to be `valid`. The result is decided by the status that came back rather than by the call having been accepted: only when Pingen says it has taken the letter is the row filed under `submitted`; otherwise it comes back as `letter` with a note saying so, so Pingen answering 200 while leaving it in `action_required` is reported as **not** on its way, and a status this server does not recognise — or none at all — is reported as unknown rather than as a send. Not every "still here" is the same either: `action_required` and `invalid` are Pingen refusing the PDF, so the note says a second attempt will not move the letter, points at `pingen_letter_events` for the reason and at a corrected PDF for the fix, while `draft` and `valid` still say to check the cause and send again. A failure with no answer behind it is not reported as a letter that stayed put either: Pingen may have taken it before the connection died, so the error points at `pingen_get_letter` and against a blind second send — and a `5xx` counts as no answer, because it is a gateway or a broken handler saying so rather than Pingen saying what happened. What does *not* get that warning is a failure that settles the question: a status below 500, and a failure this server hit *before* the request went out — no credentials, a refused grant, an empty base. A connection that died once the request had left is not one of those, and keeps the warning: at the point where it reads `fetch failed`, a socket that was never opened and a socket that was closed after the letter reached the press look identical. |
 | `pingen_get_letter` | `letter_id` (required) | Status/tracking of one letter (single letter row). |
 | `pingen_cancel_letter` | `letter_id` (required) | Cancels an already-submitted/sent letter where Pingen still allows it. Returns `{ cancelled: <id> }`. |
@@ -288,7 +292,8 @@ Pass `delivery_product` to `pingen_send_letter` / `pingen_submit_letter`:
 | `registered` | **Einschreiben** | tracked + signed-for delivery |
 | `premium` | priority/premium | availability depends on plan |
 
-Print options on `pingen_submit_letter`:
+Print options on `pingen_submit_letter`, and on `pingen_send_letter` with
+`auto_send: true`:
 
 - `print_mode`: `simplex` (single-sided, default) or `duplex` (double-sided)
 - `print_spectrum`: `color` (default) or `grayscale`
@@ -399,8 +404,9 @@ the mock, and a `security` stub that finds nothing goes first on `PATH`: **no
 test can reach the real API, the real login keychain, or the post**. Alongside
 the happy paths it pins the properties that matter — that `pingen_send_letter`
 creates a draft and submits nothing, that a non-boolean `auto_send` still yields
-a draft, that neither of the two calls that reach the post will do so without a
-`delivery_product`, that neither of them reports a send Pingen did not confirm —
+a draft, that neither of the two calls that reach the post will do so without
+`confirm: true` or without a `delivery_product`, that neither of them reports a
+send Pingen did not confirm —
 in the note or in the key the letter is filed under — that a draft Pingen has
 flagged is never announced as ready to post and never answered with an
 instruction to send it again, by any of the three branches that see that status
