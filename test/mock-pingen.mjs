@@ -160,6 +160,13 @@ export function start({ tokenStatus = 200, tokenBody = null } = {}) {
     // quotes the bearer does is decided later, in the dispatcher, once the
     // request is over — which is where the redactor has to still know the token.
     holdEcho: null,
+    // Answer a request with a redirect instead of handling it: { when(method,
+    // path), to, status }. Every route here answered for itself, so what the
+    // client does when it is sent somewhere else — with the client secret in
+    // the body, or the bearer on the request — was a question this mock could
+    // not ask. `to` is a full URL, or a function of the request's own URL for a
+    // redirect that keeps the path.
+    redirect: null,
     orgs: [{ id: ORG, type: 'organisations', attributes: { name: 'Test Org', plan: 'free', status: 'active' } }],
     // /organisations is a collection like any other and paginates like one. It
     // used to answer with the whole array however many there were, so the tool
@@ -227,6 +234,15 @@ export function start({ tokenStatus = 200, tokenBody = null } = {}) {
     // Written by the box in front, not by the handler, and it says so: the body
     // is the HTML error page a gateway serves, nothing the API would ever emit.
     const gatewayAnswer = () => send(state.gatewayStatus, `<html><head><title>${state.gatewayStatus}</title></head><body>${state.gatewayStatus} Gateway</body></html>`, 'text/html');
+
+    // Before anything else, the way a box in front of the API would: nothing
+    // is authenticated, read or recorded beyond the call itself.
+    if (state.redirect?.when(req.method, p)) {
+      req.resume();
+      const to = typeof state.redirect.to === 'function' ? state.redirect.to(req.url) : state.redirect.to;
+      res.writeHead(state.redirect.status ?? 307, { Location: to });
+      return res.end();
+    }
 
     // --- OAuth2 client_credentials ------------------------------------------
     if (p === '/auth/access-tokens') {
