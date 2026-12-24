@@ -533,7 +533,7 @@ describe('sending', () => {
   });
 
   test('auto_send=true is reported as a send, not as a draft', async () => {
-    const { data } = await srv.call('pingen_send_letter', { file_path: pdf, delivery_product: 'fast', auto_send: true });
+    const { data } = await srv.call('pingen_send_letter', { file_path: pdf, delivery_product: 'fast', auto_send: true, confirm: true });
     assert.equal(mock.state.created.at(-1).auto_send, true);
     assert.doesNotMatch(data.note, /nichts versandt/, 'the draft note also contains "versandt"');
     assert.match(data.note, /wird versandt/);
