@@ -96,8 +96,10 @@ async function http(what, resource, { timeout = TIMEOUT_MS, follow = false, ...i
     // cause still says why, which is what you need when debugging a network error.
     if (e?.name === 'TimeoutError') throw new Error(`${what}: Zeitüberschreitung nach ${timeout / 1000}s.`, { cause: e });
     // A refused redirect reaches here as a bare "fetch failed", which reads
-    // like a dead network. What it was is one level down, in the cause.
-    if (/redirect/i.test(e?.cause?.message ?? '')) throw new Error(`${what}: mit einer Umleitung beantwortet — ihr wird nicht gefolgt, Zugangsdaten gehen nur an den konfigurierten Host.`, { cause: e });
+    // like a dead network. What it was is one level down, in the cause. Only
+    // where redirects are refused: a transfer that follows them can fail over
+    // one too (a loop), and that is not this message.
+    if (!follow && /redirect/i.test(e?.cause?.message ?? '')) throw new Error(`${what}: mit einer Umleitung beantwortet — ihr wird nicht gefolgt, Zugangsdaten gehen nur an den konfigurierten Host.`, { cause: e });
     throw new Error(`${what}: ${e?.message || String(e)}`, { cause: e });
   }
 }
