@@ -441,8 +441,11 @@ function writePrivate(path, bytes) {
       if (!n) throw new Error(`Schreiben blieb bei ${off}/${bytes.length} Bytes stehen`);
       off += n;
     }
-    fchmodSync(fd, 0o600);
+    // Whole from here on: the exclusive open created the file 0600 already, so
+    // a chmod that fails afterwards (a filesystem without modes) is reported
+    // as before and costs nobody the letter.
     whole = true;
+    fchmodSync(fd, 0o600);
   } finally {
     closeSync(fd);
     // The file is this call's own — the exclusive open created it — so a write
