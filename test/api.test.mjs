@@ -704,6 +704,32 @@ describe('downloads', () => {
     assert.equal(readFileSync(p, 'utf8'), 'annotated since\n');
   });
 
+  test('a write that stops halfway leaves nothing under the name of the letter', async () => {
+    // The other side of refusing an existing path. A write that ran out of
+    // room used to leave half a letter that the next attempt wrote over; now
+    // that leftover would turn the retry away, as a file that is "already
+    // there". The file is the call's own, so the call takes it away again. A
+    // file-size limit on the server is what stands in for the full disk.
+    const fresh = await start();
+    fresh.state.fileBytes = `%PDF-1.4 ${'x'.repeat(256 * 1024)}`;
+    const s = await startServer({ PINGEN_API_BASE: fresh.base }, { fileLimit: 8 });
+    const p = join(out, 'cut-short.pdf');
+    const first = await s.call('pingen_download_letter', { letter_id: 'ltr-1', output_path: p });
+    const left = existsSync(p);
+    await s.stop();
+    // The retry, by a server with room to write: it must not be refused for
+    // what the failed attempt left behind.
+    const roomy = await startServer({ PINGEN_API_BASE: fresh.base });
+    const second = await roomy.call('pingen_download_letter', { letter_id: 'ltr-1', output_path: p });
+    await roomy.stop();
+    await fresh.close();
+    assert.ok(first.isError, `a letter cut short was reported as saved: ${first.raw}`);
+    assert.match(first.raw, /EFBIG|Schreiben blieb/, `the premise: the write itself failed: ${first.raw}`);
+    assert.ok(!left, 'half a letter was left under the name of a whole one');
+    assert.equal(second.data.saved, p, `the retry was turned away: ${second.raw}`);
+    assert.equal(readFileSync(p).length, second.data.bytes);
+  });
+
   test('saves the PDF when the API answers with the bytes', async () => {
     const p = join(out, 'direct.pdf');
     const { data } = await srv.call('pingen_download_letter', { letter_id: 'ltr-1', output_path: p });
