@@ -678,6 +678,32 @@ describe('downloads', () => {
     assert.equal(readFileSync(target, 'utf8'), 'do not overwrite me');
   });
 
+  test('a file that is already there is not replaced by the letter', async () => {
+    // An absolute path that is not a symlink was the whole check, so any file
+    // the caller named was truncated, filled with the letter, set to 0600 and
+    // reported as saved, with no word that something had been there.
+    const kept = join(out, 'kept.txt');
+    writeFileSync(kept, 'something worth keeping\n', { mode: 0o644 });
+    const before = statSync(kept).mode & 0o777;
+    const { raw, isError } = await srv.call('pingen_download_letter', { letter_id: 'ltr-1', output_path: kept });
+    assert.equal(readFileSync(kept, 'utf8'), 'something worth keeping\n', 'the file was replaced by the letter');
+    assert.equal(statSync(kept).mode & 0o777, before, 'and its mode was changed');
+    assert.ok(isError, `it did not say so: ${raw}`);
+    assert.match(raw, /existiert bereits/, `the refusal does not say why: ${raw}`);
+  });
+
+  test('a second download does not replace the first either', async () => {
+    // The same rule for a letter this tool wrote itself: the copy on disk may
+    // be the one somebody has since signed or annotated.
+    const p = join(out, 'twice.pdf');
+    const first = await srv.call('pingen_download_letter', { letter_id: 'ltr-1', output_path: p });
+    assert.equal(first.data.saved, p);
+    writeFileSync(p, 'annotated since\n');
+    const second = await srv.call('pingen_download_letter', { letter_id: 'ltr-1', output_path: p });
+    assert.ok(second.isError, 'the second download was accepted');
+    assert.equal(readFileSync(p, 'utf8'), 'annotated since\n');
+  });
+
   test('saves the PDF when the API answers with the bytes', async () => {
     const p = join(out, 'direct.pdf');
     const { data } = await srv.call('pingen_download_letter', { letter_id: 'ltr-1', output_path: p });

@@ -18,7 +18,7 @@
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { readFileSync, statSync, openSync, writeSync, fchmodSync, closeSync, constants } from 'node:fs';
+import { readFileSync, statSync, openSync, writeSync, fchmodSync, closeSync, unlinkSync, constants } from 'node:fs';
 import { basename, isAbsolute } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -408,6 +408,13 @@ async function discoverOrg() {
 // also follows a symlink at the destination, and mode: only applies to a file
 // it creates — an existing world-readable file kept its permissions until the
 // chmod afterwards. O_NOFOLLOW and an explicit 0600 close all three.
+//
+// And it wrote over whatever was already there. The path had to be absolute
+// and not a symlink, and that was the whole check: any existing file the caller
+// named — or a model named for them — was truncated, replaced by the letter and
+// set to 0600, and the answer said "saved" with no word that something had been
+// there. O_EXCL makes the open itself the check, so there is no moment between
+// looking and writing: a path that exists is refused and left as it was.
 function writePrivate(path, bytes) {
   if (typeof path !== 'string' || !path.trim()) {
     throw new Error(`output_path muss ein Pfad sein, nicht ${typeof path}`);
@@ -416,7 +423,14 @@ function writePrivate(path, bytes) {
   // caller does not know and the schema says is absolute. Guessing that wrong
   // writes a letter somewhere nobody will look for it.
   if (!isAbsolute(path)) throw new Error(`output_path muss absolut sein: ${path}`);
-  const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW, 0o600);
+  let fd;
+  try {
+    fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  } catch (e) {
+    if (e?.code === 'EEXIST') throw new Error(`output_path existiert bereits und wird nicht überschrieben: ${path}`, { cause: e });
+    throw e;
+  }
+  let whole = false;
   try {
     // writeSync may write fewer bytes than it was given. Ignoring the return
     // value meant a truncated PDF was reported as saved, with the full byte
@@ -428,8 +442,16 @@ function writePrivate(path, bytes) {
       off += n;
     }
     fchmodSync(fd, 0o600);
+    whole = true;
   } finally {
     closeSync(fd);
+    // The file is this call's own — the exclusive open created it — so a write
+    // that stopped halfway takes it away again. Left behind it would be half a
+    // letter under the name of a whole one, and since an existing path is now
+    // refused, the retry would be turned away by the very file this call made.
+    if (!whole) {
+      try { unlinkSync(path); } catch { /* the write error is the one to report */ }
+    }
   }
 }
 
@@ -526,7 +548,7 @@ const TOOLS = [
   { name: 'pingen_cancel_letter', description: 'Cancel a letter that has already been submitted/sent (where cancellable).', inputSchema: { type: 'object', properties: { letter_id: { type: 'string' } }, required: ['letter_id'] } },
   { name: 'pingen_delete_letter', description: 'DESTRUCTIVE: delete a draft / not-yet-sent letter for good. Requires confirm:true. To stop a letter already on its way use pingen_cancel_letter instead.', inputSchema: { type: 'object', properties: { letter_id: { type: 'string' }, confirm: { type: 'boolean' } }, required: ['letter_id', 'confirm'] } },
   { name: 'pingen_letter_events', description: 'Tracking/status history of a letter (created, submitted, sent, delivered, undeliverable …).', inputSchema: { type: 'object', properties: { letter_id: { type: 'string' } }, required: ['letter_id'] } },
-  { name: 'pingen_download_letter', description: 'Download the letter PDF to output_path (available once the letter is processed/sent).', inputSchema: { type: 'object', properties: { letter_id: { type: 'string' }, output_path: { type: 'string' } }, required: ['letter_id', 'output_path'] } },
+  { name: 'pingen_download_letter', description: 'Download the letter PDF to output_path (available once the letter is processed/sent). output_path must be absolute and must not exist yet: a file that is already there is never replaced.', inputSchema: { type: 'object', properties: { letter_id: { type: 'string' }, output_path: { type: 'string', description: 'absolute path of a file that does not exist yet' } }, required: ['letter_id', 'output_path'] } },
 ];
 
 const server = new Server({ name: PKG.name, version: PKG.version }, { capabilities: { tools: {} } });
