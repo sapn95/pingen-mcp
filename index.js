@@ -447,13 +447,23 @@ function writePrivate(path, bytes) {
     whole = true;
     fchmodSync(fd, 0o600);
   } finally {
-    closeSync(fd);
-    // The file is this call's own — the exclusive open created it — so a write
-    // that stopped halfway takes it away again. Left behind it would be half a
-    // letter under the name of a whole one, and since an existing path is now
-    // refused, the retry would be turned away by the very file this call made.
-    if (!whole) {
-      try { unlinkSync(path); } catch { /* the write error is the one to report */ }
+    // Closing is part of the write. A network share takes the bytes into its
+    // cache, lets every write succeed, and reports the full disk or the quota
+    // here. So a close that fails means the letter is not all there, and it may
+    // not keep the clean-up from running either.
+    let closed = false;
+    try {
+      closeSync(fd);
+      closed = true;
+    } finally {
+      // The file is this call's own — the exclusive open created it — so a
+      // write that did not finish takes it away again. Left behind it would be
+      // half a letter under the name of a whole one, and since an existing path
+      // is now refused, the retry would be turned away by the very file this
+      // call made.
+      if (!whole || !closed) {
+        try { unlinkSync(path); } catch { /* the error that led here is the one to report */ }
+      }
     }
   }
 }

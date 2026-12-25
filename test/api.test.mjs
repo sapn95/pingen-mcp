@@ -730,6 +730,45 @@ describe('downloads', () => {
     assert.equal(readFileSync(p).length, second.data.bytes);
   });
 
+  // A server whose disk goes wrong at one step: see failing-disk.mjs.
+  const onFailingDisk = step => startServer({
+    PINGEN_API_BASE: mock.base,
+    FAIL_AT: step,
+    NODE_OPTIONS: `--import=${new URL('./failing-disk.mjs', import.meta.url).href}`,
+  });
+
+  test('a close that fails leaves nothing under the name of the letter either', async () => {
+    // The same full disk on a network share, where it looks different: the
+    // bytes go into a cache, every write succeeds, and the error comes when the
+    // file is closed. The clean-up stood right behind that close, so it was
+    // skipped exactly then, and the retry was turned away by what was left.
+    const s = await onFailingDisk('close');
+    const p = join(out, 'late-close.pdf');
+    const first = await s.call('pingen_download_letter', { letter_id: 'ltr-1', output_path: p });
+    const left = existsSync(p);
+    await s.stop();
+    const second = await srv.call('pingen_download_letter', { letter_id: 'ltr-1', output_path: p });
+    assert.ok(first.isError, `a letter the disk did not take was reported as saved: ${first.raw}`);
+    assert.match(first.raw, /EDQUOT/, `the premise: closing the file failed: ${first.raw}`);
+    assert.ok(!left, 'a letter the disk did not take was left under its name');
+    assert.equal(second.data.saved, p, `the retry was turned away: ${second.raw}`);
+  });
+
+  test('a letter that is all there stays when only its chmod fails', async () => {
+    // The clean-up is for a letter that is not all there. This one is, and the
+    // open created it 0600, so a filesystem that knows no modes costs nobody
+    // the letter: the failure is reported and the file is kept.
+    const s = await onFailingDisk('chmod');
+    const p = join(out, 'no-chmod.pdf');
+    const { raw, isError } = await s.call('pingen_download_letter', { letter_id: 'ltr-1', output_path: p });
+    await s.stop();
+    assert.ok(isError, `the failure was not reported: ${raw}`);
+    assert.match(raw, /EPERM/, `the premise: the chmod failed: ${raw}`);
+    assert.ok(existsSync(p), 'a whole letter was taken away over its chmod');
+    assert.equal(readFileSync(p, 'utf8'), '%PDF-1.4 direct-bytes');
+    assert.equal(statSync(p).mode & 0o777, 0o600, 'the open did not create it private');
+  });
+
   test('saves the PDF when the API answers with the bytes', async () => {
     const p = join(out, 'direct.pdf');
     const { data } = await srv.call('pingen_download_letter', { letter_id: 'ltr-1', output_path: p });
