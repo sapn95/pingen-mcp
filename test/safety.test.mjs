@@ -991,6 +991,110 @@ describe('credentials never leave the process', () => {
   });
 });
 
+describe('a request that carries a credential is not redirected', () => {
+  // Two stand-ins: the API that was configured, and somewhere else. Whatever
+  // reaches the second one was sent to a host nobody configured.
+  const pair = async () => {
+    const here = await start();
+    const there = await start();
+    const s = await startServer({ PINGEN_API_BASE: here.base });
+    return { here, there, s, close: async () => { await s.stop(); await here.close(); await there.close(); } };
+  };
+
+  test('the client secret does not follow the token endpoint to another host', async () => {
+    // fetch follows a redirect unless told otherwise, and a 307 repeats the
+    // request as it was: the grant's form, client_id and client_secret in it,
+    // went to wherever Location pointed.
+    const { here, there, s, close } = await pair();
+    here.state.redirect = { when: (m, p) => p === '/auth/access-tokens', to: `${there.base}/auth/access-tokens` };
+    const { raw, isError } = await s.call('pingen_status');
+    const asked = [...here.state.calls];
+    const elsewhere = [...there.state.calls];
+    await close();
+    assert.deepEqual(asked, ['POST /auth/access-tokens'], 'the premise: the grant was asked for, once, and nothing after it');
+    assert.deepEqual(elsewhere, [], `the grant was repeated at another host: ${elsewhere}`);
+    assert.ok(isError, `a redirected grant was accepted: ${raw}`);
+    assert.match(raw, /Umleitung/, `it does not say what happened: ${raw}`);
+    assert.ok(raw.includes(here.base), `it does not say which host answered that way: ${raw}`);
+    assert.ok(!raw.includes(FAKE.PINGEN_CLIENT_SECRET));
+  });
+
+  test('a permanent redirect is not followed either', async () => {
+    // 308 is the other status that repeats the body. 301 and 302 turn the POST
+    // into a GET and drop it, which is a different failure and not a leak.
+    const { here, there, s, close } = await pair();
+    here.state.redirect = { when: (m, p) => p === '/auth/access-tokens', to: `${there.base}/auth/access-tokens`, status: 308 };
+    const { isError } = await s.call('pingen_status');
+    const elsewhere = [...there.state.calls];
+    await close();
+    assert.deepEqual(elsewhere, []);
+    assert.ok(isError);
+  });
+
+  test('an API call that is redirected is not followed, and is not read as an answer', async () => {
+    const { here, there, s, close } = await pair();
+    here.state.redirect = { when: (m, p) => p.includes('/deliveries/letters'), to: u => there.base + u };
+    const got = await s.call('pingen_get_letter', { letter_id: 'ltr-1' });
+    // The call that mails. The request was not carried out by anything this
+    // server can name, so it may not read as a letter that stayed put: a box
+    // that redirects after the fact is as possible as one that does before.
+    const sent = await s.call('pingen_submit_letter', { letter_id: 'ltr-2', delivery_product: 'fast', confirm: true });
+    const elsewhere = [...there.state.calls];
+    const submitted = here.state.submitted.length;
+    await close();
+    assert.deepEqual(elsewhere, [], `a request was repeated at another host: ${elsewhere}`);
+    assert.ok(got.isError, `a redirect was read as a letter: ${got.raw}`);
+    assert.match(got.raw, /Umleitung/);
+    assert.ok(sent.isError, `a redirect was read as a submission: ${sent.raw}`);
+    assert.equal(submitted, 0, 'the fixture never saw the submit');
+    assert.match(sent.raw, /Umleitung/);
+    assert.match(sent.raw, /pingen_get_letter ltr-2/, `the one warning that matters went missing: ${sent.raw}`);
+  });
+
+  test('the letter itself may still come from wherever Pingen points', async () => {
+    // The exception, and the reason it is one: the file route can answer with
+    // a redirect to the store that holds the bytes. Refusing that would break
+    // the download for the sake of a rule about credentials, and the rule holds
+    // all the same: this is the one request that sets out with the bearer on it
+    // and may be sent on, and fetch takes the bearer off for another host.
+    const { here, there, s, close } = await pair();
+    const p = join(out, 'redirected.pdf');
+    here.state.redirect = { when: (m, path) => path.endsWith('/file'), to: `${there.base}/blob/ltr-1.pdf`, status: 302 };
+    const { data, raw } = await s.call('pingen_download_letter', { letter_id: 'ltr-1', output_path: p });
+    const carried = [...there.state.blobAuth];
+    await close();
+    assert.equal(data.saved, p, `a redirected file was refused: ${raw}`);
+    assert.deepEqual(carried, [null], 'the bearer went along to the store');
+    assert.match(readFileSync(p, 'utf8'), /fetched-from-blob/);
+  });
+
+  test('a pointer that moves is followed to the letter', async () => {
+    const { here, s, close } = await pair();
+    const p = join(out, 'moved.pdf');
+    here.state.redirect = { when: (m, path) => path === '/blob/ltr-2.pdf', to: `${here.base}/blob/elsewhere.pdf`, status: 302 };
+    const { data, raw } = await s.call('pingen_download_letter', { letter_id: 'ltr-2', output_path: p });
+    await close();
+    assert.equal(data.saved, p, `a moved pointer was refused: ${raw}`);
+    assert.match(readFileSync(p, 'utf8'), /fetched-from-blob/);
+  });
+
+  test('a download that is sent round in a circle does not claim that redirects are refused', async () => {
+    // A transfer follows redirects, so it can also fail over one, and fetch
+    // says "redirect" in the cause of that too. The message about a redirect
+    // that was not followed would be plainly false here.
+    const { here, s, close } = await pair();
+    const p = join(out, 'circle.pdf');
+    here.state.redirect = { when: (m, path) => path.startsWith('/blob/'), to: `${here.base}/blob/ltr-2.pdf`, status: 302 };
+    const { raw, isError } = await s.call('pingen_download_letter', { letter_id: 'ltr-2', output_path: p });
+    const asked = here.state.calls.filter(c => c.startsWith('GET /blob/')).length;
+    await close();
+    assert.ok(asked > 1, `the premise: the redirect was followed, ${asked} request(s)`);
+    assert.ok(isError, `a circle was reported as saved: ${raw}`);
+    assert.doesNotMatch(raw, /Umleitung/, `it says the redirect was not followed: ${raw}`);
+    assert.ok(!existsSync(p));
+  });
+});
+
 describe('configuration is taken literally', () => {
   test('an empty credential is authoritative and does not fall back to the keychain', async () => {
     const kc = keychainShim();

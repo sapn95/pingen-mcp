@@ -79,13 +79,29 @@ const authUrl = path => target(AUTH, AUTH_VAR, path);
 // what the official SDK allows; moving actual bytes gets longer.
 const TIMEOUT_MS = 20000;
 const TRANSFER_TIMEOUT_MS = 120000;
-async function http(what, resource, { timeout = TIMEOUT_MS, ...init } = {}) {
+// And no request is redirected unless its caller says it may be. fetch follows
+// a redirect by default, and a 307 or 308 repeats the request as it was, body
+// included — so a token endpoint that answered with one had the grant sent on
+// to wherever Location pointed, client_id and client_secret in the form. The
+// credentials are for the host that was configured and for no other, and an
+// API call that gets redirected has not been answered by the API either: a
+// POST that comes back 302 is replayed as a GET, and whatever that returns
+// would be read here as the letter that was created. So following is opt-in,
+// for the transfers that are addressed to a store rather than to the API.
+async function http(what, resource, { timeout = TIMEOUT_MS, follow = false, ...init } = {}) {
   try {
-    return await fetch(resource, { ...init, signal: AbortSignal.timeout(timeout) });
+    return await fetch(resource, { ...init, redirect: follow ? 'follow' : 'error', signal: AbortSignal.timeout(timeout) });
   } catch (e) {
     // Keep the original as `cause`: the friendly message says what failed, the
     // cause still says why, which is what you need when debugging a network error.
     if (e?.name === 'TimeoutError') throw new Error(`${what}: Zeitüberschreitung nach ${timeout / 1000}s.`, { cause: e });
+    // A refused redirect reaches here as a bare "fetch failed", which reads
+    // like a dead network. What it was is one level down, in the cause. Only
+    // where redirects are refused: a transfer that follows them can fail over
+    // one too (a loop), and that is not this message. It names the host that
+    // answered, because the token may come from another one than the letters
+    // and the reader has to know which variable to look at.
+    if (!follow && /redirect/i.test(e?.cause?.message ?? '')) throw new Error(`${what}: von ${new URL(resource).origin} mit einer Umleitung beantwortet — ihr wird nicht gefolgt, Zugangsdaten gehen nur an den konfigurierten Host.`, { cause: e });
     throw new Error(`${what}: ${e?.message || String(e)}`, { cause: e });
   }
 }
@@ -257,7 +273,10 @@ async function api(method, path, { json, raw, retry = true } = {}) {
   const headers = { Authorization: `Bearer ${bearer}`, Accept: 'application/vnd.api+json' };
   let bodyInit;
   if (json !== undefined) { headers['Content-Type'] = 'application/vnd.api+json'; bodyInit = JSON.stringify(json); }
-  const r = await http(`${method} ${path}`, url, { method, headers, body: bodyInit, timeout: raw ? TRANSFER_TIMEOUT_MS : TIMEOUT_MS });
+  // The one API call that may be redirected is the letter's file: Pingen can
+  // answer it by pointing at the store that holds the bytes, and fetch drops
+  // the bearer when that is another origin.
+  const r = await http(`${method} ${path}`, url, { method, headers, body: bodyInit, timeout: raw ? TRANSFER_TIMEOUT_MS : TIMEOUT_MS, follow: Boolean(raw) });
   // A 401 means the request was refused before it did anything, so retrying it
   // once with a fresh token is safe even for a mutation — and it is the
   // difference between a revoked token costing one call and costing every call
@@ -290,7 +309,8 @@ async function api(method, path, { json, raw, retry = true } = {}) {
     // 500 it is, and every one of those means the request was stopped rather
     // than acted on — a gateway that blocks a request answers 403 or 404 and
     // never forwards it. At 500 and above nothing is known, and the wrapper
-    // treats it like the dropped connection it is.
+    // treats it like the dropped connection it is. A redirect never gets this
+    // far: http() refuses it, so it carries no mark and is treated like that too.
     const failed = new Error(`${method} ${path} → ${r.status}: ${excerpt(await r.text(), 500)}`);
     if (r.status < 500) failed.answered = true;
     throw failed;
@@ -322,15 +342,15 @@ async function api(method, path, { json, raw, retry = true } = {}) {
 //
 // Two things settle it, and only those two, because the warning is worth
 // nothing if it is worth ignoring. Pingen answering for itself settles it: a
-// 404, a 409, anything below 500 says the request was stopped and no paper
+// 404, a 409, any other 4xx says the request was stopped and no paper
 // moved. Never having sent the request settles it too, in the same direction —
 // a missing client secret or a refused grant is a failure this process reached
 // on its own, and the line above it was never even opened. Everything else is
-// genuinely unknown: silence, and — this is the one that was being read as an
-// answer — a 5xx, which is a gateway or a broken handler saying it cannot tell
-// us either. Those get the warning; the other two are left exactly as they are,
-// because a warning glued to every 404 and every typo in a credential is the
-// noise that gets the real one read past.
+// genuinely unknown: silence, a redirect that was not followed, and — this is
+// the one that was being read as an answer — a 5xx, which is a gateway or a
+// broken handler saying it cannot tell us either. Those get the warning; the
+// other two are left exactly as they are, because a warning glued to every 404
+// and every typo in a credential is the noise that gets the real one read past.
 const MAYBE_POSTED = 'ob der Brief trotzdem raus ist, sagt dieser Fehler NICHT — die Anfrage kann Pingen erreicht und den Druck ausgelöst haben, bevor die Antwort verloren ging';
 async function mailing(check, run) {
   try {
@@ -497,8 +517,11 @@ async function uploadFile(filePath) {
   if (!url || !url_signature) throw new Error('Upload-Slot ohne URL/Signatur erhalten.');
   // application/pdf is what the signed slot is issued for, and what the
   // official client sends; without it the bucket can refuse the object.
+  // Addressed to the signed slot Pingen named, with no credential of ours on
+  // it: what fetch does with a store that moves the upload along is left as
+  // it was.
   const put = await http('PUT file', url, {
-    method: 'PUT', body: bytes, headers: { 'Content-Type': 'application/pdf' }, timeout: TRANSFER_TIMEOUT_MS,
+    method: 'PUT', body: bytes, headers: { 'Content-Type': 'application/pdf' }, timeout: TRANSFER_TIMEOUT_MS, follow: true,
   });
   if (!put.ok) throw new Error(`PUT file → ${put.status}: ${excerpt(await put.text(), 300)}`);
   return { file_url: url, file_url_signature: url_signature };
@@ -903,7 +926,7 @@ const callTool = async req => {
         // Through http(), like everything else: this used to be a bare fetch,
         // so the one request that moves the most bytes was the only unbounded
         // one in the server, and a stalled bucket hung the client for ever.
-        const f = await http('Datei-Download', url, { timeout: TRANSFER_TIMEOUT_MS });
+        const f = await http('Datei-Download', url, { timeout: TRANSFER_TIMEOUT_MS, follow: true });
         if (!f.ok) throw new Error(`Datei-Download ${f.status}`);
         bytes = Buffer.from(await f.arrayBuffer());
       }
