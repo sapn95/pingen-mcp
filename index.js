@@ -98,8 +98,10 @@ async function http(what, resource, { timeout = TIMEOUT_MS, follow = false, ...i
     // A refused redirect reaches here as a bare "fetch failed", which reads
     // like a dead network. What it was is one level down, in the cause. Only
     // where redirects are refused: a transfer that follows them can fail over
-    // one too (a loop), and that is not this message.
-    if (!follow && /redirect/i.test(e?.cause?.message ?? '')) throw new Error(`${what}: mit einer Umleitung beantwortet — ihr wird nicht gefolgt, Zugangsdaten gehen nur an den konfigurierten Host.`, { cause: e });
+    // one too (a loop), and that is not this message. It names the host that
+    // answered, because the token may come from another one than the letters
+    // and the reader has to know which variable to look at.
+    if (!follow && /redirect/i.test(e?.cause?.message ?? '')) throw new Error(`${what}: von ${new URL(resource).origin} mit einer Umleitung beantwortet — ihr wird nicht gefolgt, Zugangsdaten gehen nur an den konfigurierten Host.`, { cause: e });
     throw new Error(`${what}: ${e?.message || String(e)}`, { cause: e });
   }
 }
@@ -307,7 +309,8 @@ async function api(method, path, { json, raw, retry = true } = {}) {
     // 500 it is, and every one of those means the request was stopped rather
     // than acted on — a gateway that blocks a request answers 403 or 404 and
     // never forwards it. At 500 and above nothing is known, and the wrapper
-    // treats it like the dropped connection it is.
+    // treats it like the dropped connection it is. A redirect never gets this
+    // far: http() refuses it, so it carries no mark and is treated like that too.
     const failed = new Error(`${method} ${path} → ${r.status}: ${excerpt(await r.text(), 500)}`);
     if (r.status < 500) failed.answered = true;
     throw failed;
@@ -339,15 +342,15 @@ async function api(method, path, { json, raw, retry = true } = {}) {
 //
 // Two things settle it, and only those two, because the warning is worth
 // nothing if it is worth ignoring. Pingen answering for itself settles it: a
-// 404, a 409, anything below 500 says the request was stopped and no paper
+// 404, a 409, any other 4xx says the request was stopped and no paper
 // moved. Never having sent the request settles it too, in the same direction —
 // a missing client secret or a refused grant is a failure this process reached
 // on its own, and the line above it was never even opened. Everything else is
-// genuinely unknown: silence, and — this is the one that was being read as an
-// answer — a 5xx, which is a gateway or a broken handler saying it cannot tell
-// us either. Those get the warning; the other two are left exactly as they are,
-// because a warning glued to every 404 and every typo in a credential is the
-// noise that gets the real one read past.
+// genuinely unknown: silence, a redirect that was not followed, and — this is
+// the one that was being read as an answer — a 5xx, which is a gateway or a
+// broken handler saying it cannot tell us either. Those get the warning; the
+// other two are left exactly as they are, because a warning glued to every 404
+// and every typo in a credential is the noise that gets the real one read past.
 const MAYBE_POSTED = 'ob der Brief trotzdem raus ist, sagt dieser Fehler NICHT — die Anfrage kann Pingen erreicht und den Druck ausgelöst haben, bevor die Antwort verloren ging';
 async function mailing(check, run) {
   try {

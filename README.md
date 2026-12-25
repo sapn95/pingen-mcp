@@ -236,7 +236,7 @@ it is not, because the id was in the answer that went missing.
 
 Two things — and only two — take that warning off again, because a warning worth
 ignoring is worth nothing. Pingen answering for itself takes it off: a 404, a
-`conflict_state`, anything below 500 says the request was stopped and no paper
+`conflict_state`, any other `4xx` says the request was stopped and no paper
 moved. Never having sent the request takes it off too, in the same direction:
 a missing client secret or a refused token grant is a failure this server
 reaches on its own, with the line to Pingen never opened, and *"Keine
@@ -245,7 +245,8 @@ might be printing. Everything else is genuinely unknown and keeps the warning �
 including a **`502`, `503` or `504`**, which look like an answer and are not:
 those are written by whatever sits in front of the API saying it could not get
 one back, which covers the letter already on the press exactly as well as the
-letter that never existed.
+letter that never existed. A redirect keeps it for the same reason: this server
+does not follow one, and nobody has said what became of the request.
 
 ---
 
@@ -328,7 +329,7 @@ and check the address preview before submitting.
 | `Keine Pingen-Credentials …` / empty keychain | The `security` lookup returned nothing | Re-run the `security add-generic-password` commands with the exact service names, then verify with `security find-generic-password -a pingen -s pingen-mcp-client-id -w`. |
 | Token error (401/400 on `/auth/access-tokens`) | Wrong Client-ID/Secret, or the OAuth client isn't a `client_credentials` client | Recreate the OAuth client with the `client_credentials` grant and re-store the values. |
 | `fetch failed` / `Zeitüberschreitung` / `502`, `503`, `504` on send or submit | The request left, a usable answer did not — Pingen may have taken the letter anyway. A gateway status is not Pingen's answer, it is the box in front saying it could not get one | Do **not** repeat the call. Check first: `pingen_get_letter` for a submit, `pingen_list_letters` (newest first) for an `auto_send: true` create. Only then decide. |
-| `… mit einer Umleitung beantwortet` | The host in `PINGEN_API_BASE` answered with a redirect. It is not followed: the client secret and the token go to the host that was configured and to no other | Check the base URL: `https://`, the API host itself, no path behind it. |
+| `… mit einer Umleitung beantwortet` | The host the message names answered with a redirect. It is not followed: the client secret and the token go to the host that was configured and to no other | Check the base URL that host comes from: `PINGEN_API_BASE`, or `PINGEN_AUTH_BASE` for the token where that one is set. `https://`, the host itself, no path behind it. |
 | Keychain prompt on every start | macOS didn't remember the access grant | On the popup click **Always Allow** for `node`. |
 
 ---

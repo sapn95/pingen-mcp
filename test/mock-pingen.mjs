@@ -91,6 +91,9 @@ export function start({ tokenStatus = 200, tokenBody = null } = {}) {
     // expired.
     blobStatus: 200,
     blobBody: '%PDF-1.7 fetched-from-blob',
+    // The Authorization header of every request for the bytes, null where there
+    // was none. The bucket is somebody else's host, so none is the right answer.
+    blobAuth: [],
     // A real authorisation server hands out a different bearer every time and
     // says how long it lasts. Answering with one constant token for ever meant
     // a server that had lost track of a token it used to hold looked exactly
@@ -293,6 +296,7 @@ export function start({ tokenStatus = 200, tokenBody = null } = {}) {
       return send(200, '', 'text/plain');
     }
     if (p.startsWith('/blob/') && req.method === 'GET') {
+      state.blobAuth.push(req.headers.authorization ?? null);
       return send(state.blobStatus, Buffer.from(state.blobBody),
         state.blobStatus === 200 ? 'application/pdf' : 'application/xml');
     }
