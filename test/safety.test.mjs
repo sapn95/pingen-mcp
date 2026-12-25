@@ -424,6 +424,9 @@ describe('nothing is mailed by accident', () => {
     assert.equal(sent.auto_send, false);
     assert.equal(sent.print_mode, undefined, 'a print mode was put on a draft');
     assert.equal(sent.print_spectrum, undefined, 'a print spectrum was put on a draft');
+    // They were asked for, though. Dropped without a word, duplex becomes a
+    // single-sided letter as soon as the draft is submitted without it.
+    assert.match(data.note, /print_mode und print_spectrum/, `the options were dropped silently: ${data.note}`);
   });
 
   test('a draft still needs no product, because submit will ask for one', async () => {
@@ -433,6 +436,7 @@ describe('nothing is mailed by accident', () => {
     const { data } = await srv.call('pingen_send_letter', { file_path: pdf });
     assert.equal(data.created.status, 'draft');
     assert.equal(mock.state.created.at(-1).delivery_product, undefined, 'no product is invented for a draft');
+    assert.doesNotMatch(data.note, /print_mode/, `it warns about options nobody gave: ${data.note}`);
   });
 
   test('a list limit cannot smuggle extra query parameters into the request', async () => {
