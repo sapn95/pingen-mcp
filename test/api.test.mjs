@@ -696,6 +696,97 @@ describe('downloads', () => {
     assert.equal(readFileSync(target, 'utf8'), 'do not overwrite me');
   });
 
+  test('a file that is already there is not replaced by the letter', async () => {
+    // An absolute path that is not a symlink was the whole check, so any file
+    // the caller named was truncated, filled with the letter, set to 0600 and
+    // reported as saved, with no word that something had been there.
+    const kept = join(out, 'kept.txt');
+    writeFileSync(kept, 'something worth keeping\n', { mode: 0o644 });
+    const before = statSync(kept).mode & 0o777;
+    const { raw, isError } = await srv.call('pingen_download_letter', { letter_id: 'ltr-1', output_path: kept });
+    assert.equal(readFileSync(kept, 'utf8'), 'something worth keeping\n', 'the file was replaced by the letter');
+    assert.equal(statSync(kept).mode & 0o777, before, 'and its mode was changed');
+    assert.ok(isError, `it did not say so: ${raw}`);
+    assert.match(raw, /existiert bereits/, `the refusal does not say why: ${raw}`);
+  });
+
+  test('a second download does not replace the first either', async () => {
+    // The same rule for a letter this tool wrote itself: the copy on disk may
+    // be the one somebody has since signed or annotated.
+    const p = join(out, 'twice.pdf');
+    const first = await srv.call('pingen_download_letter', { letter_id: 'ltr-1', output_path: p });
+    assert.equal(first.data.saved, p);
+    writeFileSync(p, 'annotated since\n');
+    const second = await srv.call('pingen_download_letter', { letter_id: 'ltr-1', output_path: p });
+    assert.ok(second.isError, 'the second download was accepted');
+    assert.equal(readFileSync(p, 'utf8'), 'annotated since\n');
+  });
+
+  test('a write that stops halfway leaves nothing under the name of the letter', async () => {
+    // The other side of refusing an existing path. A write that ran out of
+    // room used to leave half a letter that the next attempt wrote over; now
+    // that leftover would turn the retry away, as a file that is "already
+    // there". The file is the call's own, so the call takes it away again. A
+    // file-size limit on the server is what stands in for the full disk.
+    const fresh = await start();
+    fresh.state.fileBytes = `%PDF-1.4 ${'x'.repeat(256 * 1024)}`;
+    const s = await startServer({ PINGEN_API_BASE: fresh.base }, { fileLimit: 8 });
+    const p = join(out, 'cut-short.pdf');
+    const first = await s.call('pingen_download_letter', { letter_id: 'ltr-1', output_path: p });
+    const left = existsSync(p);
+    await s.stop();
+    // The retry, by a server with room to write: it must not be refused for
+    // what the failed attempt left behind.
+    const roomy = await startServer({ PINGEN_API_BASE: fresh.base });
+    const second = await roomy.call('pingen_download_letter', { letter_id: 'ltr-1', output_path: p });
+    await roomy.stop();
+    await fresh.close();
+    assert.ok(first.isError, `a letter cut short was reported as saved: ${first.raw}`);
+    assert.match(first.raw, /EFBIG|Schreiben blieb/, `the premise: the write itself failed: ${first.raw}`);
+    assert.ok(!left, 'half a letter was left under the name of a whole one');
+    assert.equal(second.data.saved, p, `the retry was turned away: ${second.raw}`);
+    assert.equal(readFileSync(p).length, second.data.bytes);
+  });
+
+  // A server whose disk goes wrong at one step: see failing-disk.mjs.
+  const onFailingDisk = step => startServer({
+    PINGEN_API_BASE: mock.base,
+    FAIL_AT: step,
+    NODE_OPTIONS: `--import=${new URL('./failing-disk.mjs', import.meta.url).href}`,
+  });
+
+  test('a close that fails leaves nothing under the name of the letter either', async () => {
+    // The same full disk on a network share, where it looks different: the
+    // bytes go into a cache, every write succeeds, and the error comes when the
+    // file is closed. The clean-up stood right behind that close, so it was
+    // skipped exactly then, and the retry was turned away by what was left.
+    const s = await onFailingDisk('close');
+    const p = join(out, 'late-close.pdf');
+    const first = await s.call('pingen_download_letter', { letter_id: 'ltr-1', output_path: p });
+    const left = existsSync(p);
+    await s.stop();
+    const second = await srv.call('pingen_download_letter', { letter_id: 'ltr-1', output_path: p });
+    assert.ok(first.isError, `a letter the disk did not take was reported as saved: ${first.raw}`);
+    assert.match(first.raw, /EDQUOT/, `the premise: closing the file failed: ${first.raw}`);
+    assert.ok(!left, 'a letter the disk did not take was left under its name');
+    assert.equal(second.data.saved, p, `the retry was turned away: ${second.raw}`);
+  });
+
+  test('a letter that is all there stays when only its chmod fails', async () => {
+    // The clean-up is for a letter that is not all there. This one is, and the
+    // open created it 0600, so a filesystem that knows no modes costs nobody
+    // the letter: the failure is reported and the file is kept.
+    const s = await onFailingDisk('chmod');
+    const p = join(out, 'no-chmod.pdf');
+    const { raw, isError } = await s.call('pingen_download_letter', { letter_id: 'ltr-1', output_path: p });
+    await s.stop();
+    assert.ok(isError, `the failure was not reported: ${raw}`);
+    assert.match(raw, /EPERM/, `the premise: the chmod failed: ${raw}`);
+    assert.ok(existsSync(p), 'a whole letter was taken away over its chmod');
+    assert.equal(readFileSync(p, 'utf8'), '%PDF-1.4 direct-bytes');
+    assert.equal(statSync(p).mode & 0o777, 0o600, 'the open did not create it private');
+  });
+
   test('saves the PDF when the API answers with the bytes', async () => {
     const p = join(out, 'direct.pdf');
     const { data } = await srv.call('pingen_download_letter', { letter_id: 'ltr-1', output_path: p });

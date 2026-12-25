@@ -37,7 +37,14 @@ export const FAKE = {
 
 // 30s per call is generous for a local mock, deliberately: on a loaded CI runner
 // a tighter budget fails a correct server for want of a CPU slice.
-export async function startServer(env = {}, { timeout = 30000 } = {}) {
+//
+// `fileLimit` starts the server under `ulimit -f`, in the shell's blocks of 512
+// or 1024 bytes. It is the one portable way to make a write fail after its
+// file has been created, which is what a full disk does and nothing else in
+// this suite can. The limit covers every regular file the child writes, its
+// coverage report included, so such a server adds nothing to the coverage
+// numbers; pipes are not files, and the protocol is unaffected.
+export async function startServer(env = {}, { timeout = 30000, fileLimit } = {}) {
   // `undefined` means "unset this variable for the child", which is how a test
   // asks for the keychain path; an empty string means "set, but empty".
   // PINGEN_AUTH_BASE is inherited from the developer's shell otherwise, and a
@@ -56,7 +63,10 @@ export async function startServer(env = {}, { timeout = 30000 } = {}) {
   };
   for (const [k, v] of Object.entries(merged)) if (v === undefined) delete merged[k];
 
-  const child = spawn(process.execPath, [ENTRY], { stdio: ['pipe', 'pipe', 'pipe'], env: merged });
+  const [command, argv] = fileLimit === undefined
+    ? [process.execPath, [ENTRY]]
+    : ['sh', ['-c', `ulimit -f ${Number(fileLimit)} && exec "$0" "$1"`, process.execPath, ENTRY]];
+  const child = spawn(command, argv, { stdio: ['pipe', 'pipe', 'pipe'], env: merged });
   let stderr = '';
   child.stderr.on('data', d => { stderr += d.toString(); });
 
