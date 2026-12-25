@@ -724,11 +724,17 @@ const callTool = async req => {
       // letter that was meant to go out simply never goes.
       const status = d.data?.attributes?.status;
       const shown = status ?? 'keinen';
+      // A draft carries no print options, and somebody who gave some would only
+      // find that out from the sheet: submitted without them it is printed with
+      // the defaults. So the answer that says how to go on says that as well.
+      const again = args.print_mode || args.print_spectrum
+        ? ' print_mode und print_spectrum übernimmt ein Entwurf nicht: dort noch einmal angeben, sonst wird simplex und in Farbe gedruckt.'
+        : '';
       const note = !attributes.auto_send
         ? BLOCKED.has(status)
           ? `Entwurf erstellt, nichts versandt — aber Pingen meldet Status "${shown}" und nimmt den Brief so nicht zum Druck an. Ursache: ${WHY}. Dann ein korrigiertes PDF hochladen; pingen_submit_letter bringt ihn in diesem Zustand nicht auf den Weg.`
           : RESTING.has(status)
-            ? 'DRAFT erstellt (nichts versandt). Zum Senden: pingen_submit_letter.'
+            ? `DRAFT erstellt (nichts versandt). Zum Senden: pingen_submit_letter.${again}`
             : MOVING.has(status)
               ? `auto_send=false, aber Pingen meldet Status "${shown}" — der Brief ist bereits zum Druck angenommen. NICHT mit pingen_submit_letter nachfassen, sonst geht er zweimal raus. Prüfen: pingen_get_letter.`
               : `auto_send=false, und Pingen meldet Status "${shown}" — den kennt dieser Server nicht; ob der Brief ein Entwurf ist oder schon läuft, sagt das nicht. Erst pingen_get_letter, dann entscheiden, ob pingen_submit_letter nötig ist — blind nachfassen kann ihn zweimal rausschicken.`
