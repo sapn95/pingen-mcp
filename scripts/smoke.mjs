@@ -82,10 +82,17 @@ try {
   // before it authenticates. While the organisation lookup came first, every
   // tool here answered "Keine Pingen-Credentials" — deleting a whole branch
   // from the dispatcher left this check green, which is how it was found.
+  //
+  // And it only holds while the call gets as far as its branch. A tool that
+  // needs a letter_id is refused for lacking one before any branch is looked
+  // at, so with empty arguments that refusal would stand in for the branch and
+  // a deleted one would pass again. The probe therefore carries a well-formed
+  // id; the tools that take none ignore it. And should that id ever stop being
+  // well-formed, the refusal is a failure here rather than a quiet pass.
   for (const n of names) {
-    const r = await send('tools/call', { name: n, arguments: {} }).catch(e => ({ error: e }));
+    const r = await send('tools/call', { name: n, arguments: { letter_id: 'smoke-probe' } }).catch(e => ({ error: e }));
     const said = JSON.stringify(r?.result ?? r?.error ?? r);
-    check(!/unknown tool/i.test(said), `${n}: reaches a dispatcher branch`);
+    check(!/unknown tool|Ungültige letter_id/i.test(said), `${n}: reaches a dispatcher branch`);
   }
 
   // And nothing may be dispatched that is not advertised: a tool only the

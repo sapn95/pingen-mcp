@@ -471,6 +471,24 @@ describe('reading', () => {
     assert.equal(mock.state.urls.length, before, 'refused, and so never asked');
   });
 
+  test('a letter_id that is missing is refused too, by every tool that needs one', async () => {
+    // The check above was skipped exactly when there was nothing to check: an
+    // absent id went into the path as the word "undefined", bearer and all, so
+    // Pingen was asked to read, send, cancel and delete a letter of that name.
+    // Each call carries everything else its tool asks for, so the id is the
+    // one thing that can stop it.
+    const never = join(out, 'never-written.pdf');
+    const before = mock.state.urls.length;
+    for (const name of ['pingen_get_letter', 'pingen_submit_letter', 'pingen_cancel_letter', 'pingen_delete_letter', 'pingen_letter_events', 'pingen_download_letter']) {
+      const { raw, isError } = await srv.call(name, { confirm: true, delivery_product: 'fast', output_path: never });
+      assert.ok(isError, `${name} ran without a letter_id: ${raw}`);
+      assert.match(raw, /Ungültige letter_id/, `${name}: ${raw}`);
+      assert.doesNotMatch(raw, /undefined/, `${name} still talks about a letter called "undefined"`);
+    }
+    assert.equal(mock.state.urls.length, before, 'refused, and so never asked');
+    assert.ok(!existsSync(never), 'and nothing was written');
+  });
+
   test('the refusal quotes enough of a bad id to recognise it, and not all of it', async () => {
     // The id is quoted back so the caller can see which one was rejected, and
     // it is a value the caller supplies — so the quote is capped. Without the

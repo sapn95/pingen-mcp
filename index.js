@@ -560,7 +560,8 @@ const callTool = async req => {
     // Before anything authenticates: an unknown name is a client bug, and
     // resolving an organisation for it both lies with isError:false and warms
     // caches on behalf of a call that was never valid.
-    if (!TOOLS.some(t => t.name === name)) throw new Error(`unknown tool ${name}`);
+    const tool = TOOLS.find(t => t.name === name);
+    if (!tool) throw new Error(`unknown tool ${name}`);
     // Resolved where it is used, not here. The same rule has to hold for a name
     // that is advertised but has no branch below, and with the lookup up front
     // such a call authenticated, resolved an organisation, and only then fell
@@ -569,9 +570,18 @@ const callTool = async req => {
     // credentials" before dispatch, so a branch deleted from the chain was
     // indistinguishable from a working one and the check passed.
     const oid = () => orgId();
-    // Every tool below addresses a letter by id, and every one of them puts it
-    // into a path. Validate once, here.
-    const lid = args.letter_id === undefined ? undefined : letterId(args.letter_id);
+    // Every tool below that addresses a letter puts its id into a path.
+    // Validate once, here.
+    //
+    // "Once" used to mean "whenever there is one": the check was skipped
+    // exactly when the id was absent, so six tools built …/letters/undefined
+    // and sent it with the bearer — a GET, a PATCH …/send, a PATCH …/cancel, a
+    // DELETE — and the caller was told about a letter called "undefined".
+    // required: in a schema is a hint, not a check, so the schema is read here
+    // and made one: a tool that lists letter_id as required does not run
+    // without it, and a tool added later cannot forget to ask.
+    const needsId = tool.inputSchema.required?.includes('letter_id');
+    const lid = needsId || args.letter_id !== undefined ? letterId(args.letter_id) : undefined;
     if (name === 'pingen_list_letters') {
       // The schema says number, but nothing enforces a schema on the way in: a
       // string went into the query verbatim, so "20&filter[status]=sent" added
