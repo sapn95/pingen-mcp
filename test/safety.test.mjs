@@ -186,7 +186,7 @@ describe('nothing is mailed by accident', () => {
     // Pingen can accept the letter and still not send it. Repeating our own
     // request back as "wird versandt" is a wrong answer about the post.
     mock.state.nextStatus = 'action_required';
-    const { data } = await srv.call('pingen_send_letter', { file_path: pdf, delivery_product: 'fast', auto_send: true });
+    const { data } = await srv.call('pingen_send_letter', { file_path: pdf, delivery_product: 'fast', auto_send: true, confirm: true });
     mock.state.nextStatus = null;
     assert.match(data.note, /NICHT versandt/, `claimed a send: ${data.note}`);
     assert.match(data.note, /action_required/);
@@ -216,7 +216,7 @@ describe('nothing is mailed by accident', () => {
     // What the tool knows is what Pingen told it, and about anything else it
     // has to say so rather than guess in the direction of "it went".
     mock.state.nextStatus = 'undeliverable';
-    const { data } = await srv.call('pingen_send_letter', { file_path: pdf, delivery_product: 'fast', auto_send: true });
+    const { data } = await srv.call('pingen_send_letter', { file_path: pdf, delivery_product: 'fast', auto_send: true, confirm: true });
     mock.state.nextStatus = null;
     assert.doesNotMatch(data.note, /wird versandt/, `claimed a send off an unknown status: ${data.note}`);
     assert.match(data.note, /undeliverable/);
@@ -303,7 +303,7 @@ describe('nothing is mailed by accident', () => {
     // simply never goes, and nothing on the bill says so.
     for (const st of ['action_required', 'invalid']) {
       mock.state.nextStatus = st;
-      const { data } = await srv.call('pingen_send_letter', { file_path: pdf, delivery_product: 'fast', auto_send: true });
+      const { data } = await srv.call('pingen_send_letter', { file_path: pdf, delivery_product: 'fast', auto_send: true, confirm: true });
       mock.state.nextStatus = null;
       assert.equal(data.created.status, st, 'the fixture did answer with it');
       assert.match(data.note, /NICHT versandt/, `${st}: stopped saying the letter did not go: ${data.note}`);
@@ -319,7 +319,7 @@ describe('nothing is mailed by accident', () => {
     // caller off to redo a letter that was fine.
     for (const st of ['draft', 'valid']) {
       mock.state.nextStatus = st;
-      const { data } = await srv.call('pingen_send_letter', { file_path: pdf, delivery_product: 'fast', auto_send: true });
+      const { data } = await srv.call('pingen_send_letter', { file_path: pdf, delivery_product: 'fast', auto_send: true, confirm: true });
       mock.state.nextStatus = null;
       assert.equal(data.created.status, st);
       assert.match(data.note, /NICHT versandt/, `${st}: stopped saying the letter did not go: ${data.note}`);
@@ -332,7 +332,7 @@ describe('nothing is mailed by accident', () => {
     // `Status "unbekannt" → wird versandt`, which says in one breath that it
     // does not know and that the letter is on its way.
     mock.state.omitStatus = true;
-    const { data } = await srv.call('pingen_send_letter', { file_path: pdf, delivery_product: 'fast', auto_send: true });
+    const { data } = await srv.call('pingen_send_letter', { file_path: pdf, delivery_product: 'fast', auto_send: true, confirm: true });
     mock.state.omitStatus = false;
     assert.equal(data.created.status, undefined, 'the fixture did answer without one');
     assert.doesNotMatch(data.note, /wird versandt/, `claimed a send off no status at all: ${data.note}`);
@@ -353,7 +353,10 @@ describe('nothing is mailed by accident', () => {
       slots: mock.state.calls.filter(c => c === 'GET /file-upload').length,
       uploads: mock.state.uploads.length,
     };
-    const { data } = await srv.call('pingen_send_letter', { file_path: pdf, auto_send: true });
+    // Confirmed, so that the product is the one thing missing: without the
+    // confirmation the call is refused for that first, and this would pass
+    // with the product check taken out.
+    const { data } = await srv.call('pingen_send_letter', { file_path: pdf, auto_send: true, confirm: true });
     // The consequence before the wording: asserted the other way round, a
     // regression fails on `refused` being undefined, which reads like a broken
     // test rather than a letter in the post with a product nobody chose.
@@ -364,6 +367,68 @@ describe('nothing is mailed by accident', () => {
     assert.match(String(data.refused), /delivery_product/, `it named something else: ${JSON.stringify(data)}`);
   });
 
+  test('auto_send=true without confirm mails nothing, and the PDF stays on the machine', async () => {
+    // The same act as pingen_submit_letter — printed, franked, posted, charged,
+    // no undo — and the gate stood only on that tool. One call with
+    // auto_send:true and a product went straight to the post, so "you never
+    // mail something by accident" held for whoever took the two-step road and
+    // for nobody else. Everything but the confirmation is given here, so it is
+    // the one thing that can stop the call.
+    const before = {
+      calls: mock.state.calls.length,
+      created: mock.state.created.length,
+      uploads: mock.state.uploads.length,
+    };
+    for (const confirm of [undefined, false, 'true', 1]) {
+      const { data } = await srv.call('pingen_send_letter', { file_path: pdf, delivery_product: 'fast', auto_send: true, confirm });
+      assert.equal(mock.state.created.length, before.created,
+        `a letter was mailed on confirm=${JSON.stringify(confirm)}: ${JSON.stringify(mock.state.created.at(-1))}`);
+      assert.equal(mock.state.uploads.length, before.uploads, 'the PDF left the machine for a letter that was refused');
+      assert.match(String(data.refused), /confirm:true/, `it named something else: ${JSON.stringify(data)}`);
+    }
+    assert.equal(mock.state.calls.length, before.calls, 'a refusal costs no request at all');
+  });
+
+  test('the confirmation is asked for where a client can read it', async () => {
+    // A gate the schema does not mention is a gate a client can only find by
+    // being refused, and a model that passes declared properties only could
+    // never open it.
+    const send = (await srv.tools()).find(t => t.name === 'pingen_send_letter');
+    for (const p of ['confirm', 'print_mode', 'print_spectrum']) {
+      assert.ok(Object.hasOwn(send.inputSchema.properties, p), `${p} is not in the schema`);
+    }
+    assert.match(send.description, /confirm:true/);
+    assert.match(send.description, /IRREVERSIBLE/, 'the one call that mails says so no louder than the one that drafts');
+  });
+
+  test('a letter mailed in one call is printed the way the two-step road prints it', async () => {
+    // pingen_submit_letter always sends both print options. The shortcut sent
+    // neither, so the letter was printed however Pingen falls back.
+    await srv.call('pingen_send_letter', { file_path: pdf, delivery_product: 'fast', auto_send: true, confirm: true });
+    const plain = mock.state.created.at(-1);
+    assert.equal(plain.auto_send, true, 'the fixture did get the mailing half');
+    assert.deepEqual([plain.delivery_product, plain.print_mode, plain.print_spectrum], ['fast', 'simplex', 'color']);
+
+    await srv.call('pingen_send_letter', { file_path: pdf, delivery_product: 'cheap', auto_send: true, confirm: true, print_mode: 'duplex', print_spectrum: 'grayscale' });
+    const chosen = mock.state.created.at(-1);
+    assert.deepEqual([chosen.delivery_product, chosen.print_mode, chosen.print_spectrum], ['cheap', 'duplex', 'grayscale']);
+  });
+
+  test('a draft is created exactly as before: no confirmation, no print options', async () => {
+    // The gate is on the act of mailing, not on the tool. A draft costs
+    // nothing and mails nothing, so it asks for nothing; and its print options
+    // are chosen at pingen_submit_letter, so none are invented for it here.
+    const { data } = await srv.call('pingen_send_letter', { file_path: pdf, print_mode: 'duplex', print_spectrum: 'grayscale' });
+    assert.equal(data.created.status, 'draft');
+    const sent = mock.state.created.at(-1);
+    assert.equal(sent.auto_send, false);
+    assert.equal(sent.print_mode, undefined, 'a print mode was put on a draft');
+    assert.equal(sent.print_spectrum, undefined, 'a print spectrum was put on a draft');
+    // They were asked for, though. Dropped without a word, duplex becomes a
+    // single-sided letter as soon as the draft is submitted without it.
+    assert.match(data.note, /print_mode und print_spectrum/, `the options were dropped silently: ${data.note}`);
+  });
+
   test('a draft still needs no product, because submit will ask for one', async () => {
     // The other half, and the reason the check above is conditional: making
     // delivery_product mandatory outright would break the two-step flow, where
@@ -371,6 +436,7 @@ describe('nothing is mailed by accident', () => {
     const { data } = await srv.call('pingen_send_letter', { file_path: pdf });
     assert.equal(data.created.status, 'draft');
     assert.equal(mock.state.created.at(-1).delivery_product, undefined, 'no product is invented for a draft');
+    assert.doesNotMatch(data.note, /print_mode/, `it warns about options nobody gave: ${data.note}`);
   });
 
   test('a list limit cannot smuggle extra query parameters into the request', async () => {
@@ -543,7 +609,7 @@ describe('nothing is mailed by accident', () => {
       for (const st of ['action_required', 'invalid']) {
         mock.state.nextStatus = st;
         const draft = await srv.call('pingen_send_letter', { file_path: pdf });
-        const auto = await srv.call('pingen_send_letter', { file_path: pdf, delivery_product: 'fast', auto_send: true });
+        const auto = await srv.call('pingen_send_letter', { file_path: pdf, delivery_product: 'fast', auto_send: true, confirm: true });
         mock.state.nextStatus = null;
         mock.state.sendStatus = st;
         const sent = await srv.call('pingen_submit_letter', { letter_id: 'ltr-2', delivery_product: 'fast', confirm: true });
@@ -617,7 +683,7 @@ describe('nothing is mailed by accident', () => {
     mock.state.dropAnswer = 'create';
     let out;
     try {
-      out = await srv.call('pingen_send_letter', { file_path: pdf, delivery_product: 'fast', auto_send: true });
+      out = await srv.call('pingen_send_letter', { file_path: pdf, delivery_product: 'fast', auto_send: true, confirm: true });
     } finally {
       answersAgain();
     }
@@ -693,7 +759,7 @@ describe('nothing is mailed by accident', () => {
     mock.state.gatewayStatus = 504;
     let out;
     try {
-      out = await srv.call('pingen_send_letter', { file_path: pdf, delivery_product: 'fast', auto_send: true });
+      out = await srv.call('pingen_send_letter', { file_path: pdf, delivery_product: 'fast', auto_send: true, confirm: true });
     } finally {
       answersAgain();
     }
@@ -718,7 +784,7 @@ describe('nothing is mailed by accident', () => {
       mock.state.gatewayStatus = status;
       let out;
       try {
-        out = await srv.call('pingen_send_letter', { file_path: pdf, delivery_product: 'fast', auto_send: true });
+        out = await srv.call('pingen_send_letter', { file_path: pdf, delivery_product: 'fast', auto_send: true, confirm: true });
       } finally {
         answersAgain();
       }

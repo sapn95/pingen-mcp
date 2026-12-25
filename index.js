@@ -11,7 +11,8 @@
 // Safety: send_letter creates a DRAFT (auto_send=false) unless the caller
 // explicitly passes auto_send:true. Short of that one opt-in, nothing is
 // physically mailed until submit_letter is called — and that call, like
-// delete_letter, needs confirm:true. Posting a letter spends money and reaches
+// delete_letter and like the auto_send:true shortcut past it, needs
+// confirm:true. Posting a letter spends money and reaches
 // the physical world; deleting a draft cannot be undone. Cancelling is the one
 // direction that is safe, so pingen_cancel_letter stays ungated.
 
@@ -573,11 +574,14 @@ const EVENT_PAGE = 100;
 const TOOLS = [
   { name: 'pingen_status', description: 'Verify credentials and show the active Pingen organisation (name, plan, id).', inputSchema: { type: 'object', properties: {} } },
   { name: 'pingen_list_letters', description: 'List letters with status and tracking. Optional page size.', inputSchema: { type: 'object', properties: { limit: { type: 'number', description: 'page size (default 20)' } } } },
-  { name: 'pingen_send_letter', description: 'Upload a PDF and create a letter. By default a DRAFT (auto_send=false) — nothing is mailed until pingen_submit_letter. Set auto_send=true to mail immediately; that path also requires delivery_product, because it is the one route that never reaches pingen_submit_letter and so nothing asks for a product later.', inputSchema: { type: 'object', properties: {
+  { name: 'pingen_send_letter', description: 'Upload a PDF and create a letter. By default a DRAFT (auto_send=false) — nothing is mailed until pingen_submit_letter. auto_send=true is IRREVERSIBLE AND CHARGEABLE: it prints and physically mails the letter in this one call. That path requires confirm:true and delivery_product, because it is the one route that never reaches pingen_submit_letter and so nothing asks for either later; print_mode and print_spectrum go with it too.', inputSchema: { type: 'object', properties: {
       file_path: { type: 'string', description: 'absolute path to the PDF' },
       delivery_product: { type: 'string', description: 'e.g. cheap (B-Post), fast (A-Post), registered (Einschreiben), premium — CH values. Optional for a draft, required with auto_send=true' },
       address_position: { type: 'string', enum: ['left', 'right'], description: 'window position of the address on the first page (default left)' },
-      auto_send: { type: 'boolean', description: 'default false = create draft only' },
+      auto_send: { type: 'boolean', description: 'default false = create draft only. true prints and mails at once, at your cost and with no undo, and needs confirm:true' },
+      confirm: { type: 'boolean', description: 'required with auto_send=true, ignored for a draft' },
+      print_mode: { type: 'string', description: 'simplex (default) or duplex. Sent with auto_send=true only; a draft gets it at pingen_submit_letter' },
+      print_spectrum: { type: 'string', description: 'color (default) or grayscale. Sent with auto_send=true only; a draft gets it at pingen_submit_letter' },
     }, required: ['file_path'] } },
   { name: 'pingen_submit_letter', description: 'IRREVERSIBLE AND CHARGEABLE: prints and physically mails an existing DRAFT letter. Requires confirm:true. Optional print_mode (simplex/duplex) and print_spectrum (color/grayscale).', inputSchema: { type: 'object', properties: { letter_id: { type: 'string' }, delivery_product: { type: 'string' }, print_mode: { type: 'string' }, print_spectrum: { type: 'string' }, confirm: { type: 'boolean' } }, required: ['letter_id', 'delivery_product', 'confirm'] } },
   { name: 'pingen_get_letter', description: 'Get one letter status/tracking by id.', inputSchema: { type: 'object', properties: { letter_id: { type: 'string' } }, required: ['letter_id'] } },
@@ -674,6 +678,18 @@ const callTool = async req => {
       return text(letterRow(d.data));
     }
     if (name === 'pingen_send_letter') {
+      // auto_send=true is pingen_submit_letter by another road: the same sheet
+      // printed, the same postage charged, the same lack of an undo. The gate
+      // stood on one of the two roads only, so it stopped whoever happened to
+      // take the two-step one, and a single call with auto_send:true mailed a
+      // letter nobody had been asked about. The confirmation belongs to the
+      // act, not to the tool it is reached through. First of all the checks,
+      // like the one on submit, so a refusal costs no token, no organisation
+      // lookup and no upload — the PDF does not leave the machine for a letter
+      // that is then not sent.
+      if (args.auto_send === true && args.confirm !== true) {
+        return text({ refused: 'confirm:true is required with auto_send=true', note: 'auto_send=true prints and mails the letter in this one call, at your cost, and cannot be undone. Without auto_send a draft is created and nothing is mailed until pingen_submit_letter.' });
+      }
       // delivery_product is optional here for one reason only: a draft is
       // franked later, by pingen_submit_letter, and that call refuses to run
       // without one — "required: in a schema is a hint, not a check" was
@@ -704,6 +720,17 @@ const callTool = async req => {
         auto_send: args.auto_send === true,
       };
       if (args.delivery_product) attributes.delivery_product = args.delivery_product;
+      // The print options travel with the letter on the one path where nothing
+      // sets them later. pingen_submit_letter always sends both; the shortcut
+      // sent neither, so a letter mailed in one call was printed however Pingen
+      // falls back — "in a way nobody chose", which is what the product check
+      // above refuses, one attribute over. Same defaults as the submit. A
+      // draft still carries neither: its options are chosen when it is
+      // submitted, and its request stays exactly what it was.
+      if (attributes.auto_send) {
+        attributes.print_mode = args.print_mode || 'simplex';
+        attributes.print_spectrum = args.print_spectrum || 'color';
+      }
       const post = () => api('POST', `/organisations/${org}/deliveries/letters`, { json: { data: { type: 'letters', attributes } } });
       // Only the half that mails. A draft creation that dies on the way leaves
       // at worst an orphan draft nobody paid for, and a warning on the most
@@ -765,11 +792,17 @@ const callTool = async req => {
       // letter that was meant to go out simply never goes.
       const status = d.data?.attributes?.status;
       const shown = status ?? 'keinen';
+      // A draft carries no print options, and somebody who gave some would only
+      // find that out from the sheet: submitted without them it is printed with
+      // the defaults. So the answer that says how to go on says that as well.
+      const again = args.print_mode || args.print_spectrum
+        ? ' print_mode und print_spectrum übernimmt ein Entwurf nicht: dort noch einmal angeben, sonst wird simplex und in Farbe gedruckt.'
+        : '';
       const note = !attributes.auto_send
         ? BLOCKED.has(status)
           ? `Entwurf erstellt, nichts versandt — aber Pingen meldet Status "${shown}" und nimmt den Brief so nicht zum Druck an. Ursache: ${WHY}. Dann ein korrigiertes PDF hochladen; pingen_submit_letter bringt ihn in diesem Zustand nicht auf den Weg.`
           : RESTING.has(status)
-            ? 'DRAFT erstellt (nichts versandt). Zum Senden: pingen_submit_letter.'
+            ? `DRAFT erstellt (nichts versandt). Zum Senden: pingen_submit_letter.${again}`
             : MOVING.has(status)
               ? `auto_send=false, aber Pingen meldet Status "${shown}" — der Brief ist bereits zum Druck angenommen. NICHT mit pingen_submit_letter nachfassen, sonst geht er zweimal raus. Prüfen: pingen_get_letter.`
               : `auto_send=false, und Pingen meldet Status "${shown}" — den kennt dieser Server nicht; ob der Brief ein Entwurf ist oder schon läuft, sagt das nicht. Erst pingen_get_letter, dann entscheiden, ob pingen_submit_letter nötig ist — blind nachfassen kann ihn zweimal rausschicken.`
